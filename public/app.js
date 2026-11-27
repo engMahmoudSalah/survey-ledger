@@ -15,7 +15,7 @@ const svg = (w, hh, inner, label) => h("div", { html: `<svg viewBox="0 0 ${w} ${
 const ago = (t) => { const ar = document.documentElement.lang === "ar"; if (ar && t) { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "الآن" : m < 60 ? "قبل " + m + " دقيقة" : m < 1440 ? "قبل " + Math.round(m / 60) + " ساعة" : "قبل " + Math.round(m / 1440) + " يوم"; } if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
 
 function shell(content) {
-  app.replaceChildren(h("header", { class: "topbar" }, h("div", { class: "in" }, h("a", { class: "brand", href: "/" }, h("span", { class: "lg", "aria-hidden": "true", html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>' }), h("span", {}, "Payout Ledger")), h("div", { class: "grow" }),
+  app.replaceChildren(h("header", { class: "topbar" }, h("div", { class: "in" }, h("a", { class: "brand", href: "/" }, h("span", { class: "lg", "aria-hidden": "true", html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 16l4-4 3 3 5-6"/><circle cx="18" cy="9" r="0.5"/></svg>' }), h("span", {}, "Payout Ledger")), h("div", { class: "grow" }),
     S.owner ? h("button", { class: "btn sm", onclick: () => guard(async () => { await api("/api/logout", {}); S.owner = false; route(); }) }, "Log out") : null, h("button", { class: "btn sm", "aria-label": "Toggle dark mode", onclick: toggleTheme }, "◐"))), h("main", {}, content), siteFooter());
 }
 function login() {
@@ -30,11 +30,18 @@ function totals() {
   for (const s of S.sites) { t.su += s.signed_up; t.cf += s.confirmed; t.prof += s.profile; t.fin += s.finished; t.sc += s.screened; t.earned += s.earned; t.bal += s.balance; t.wd += s.withdrawn; if (!s.closed && s.threshold > 0 && s.balance >= s.threshold) t.ready++; if (flagOf(s)) t.flagged++; }
   return t;
 }
-const kpi = (l, v, d, hot) => h("div", { class: "cell" + (hot ? " hot" : "") }, h("div", { class: "lbl small" }, l), h("div", { class: "val" }, v), h("div", { class: "small muted" }, d));
+const tile = (l, v, d, dot, pct) => h("div", { class: "tile", style: `--dot:${dot}` }, h("div", { class: "lbl" }, l), h("div", { class: "val" }, v), h("div", { class: "small muted" }, d), pct == null ? null : h("div", { class: "meter" }, h("i", { style: `width:${Math.max(0, Math.min(100, pct))}%` })));
+function donut(fin, sc) {
+  const tot = fin + sc, C = 2 * Math.PI * 52, a = tot ? (fin / tot) * C : 0, b = tot ? (sc / tot) * C : 0, rate = tot ? Math.round((fin / tot) * 100) + "%" : "-";
+  return h("div", { class: "donutw" }, h("div", { html: `<svg viewBox="0 0 140 140" class="donut" role="img" aria-label="${rate}"><circle cx="70" cy="70" r="52" fill="none" stroke-width="14" class="tr"/><g transform="rotate(-90 70 70)" fill="none" stroke-width="14" stroke-linecap="round"><circle cx="70" cy="70" r="52" class="a" stroke-dasharray="${Math.max(0, a - 4)} ${C}"/><circle cx="70" cy="70" r="52" class="b" stroke-dasharray="${Math.max(0, b - 4)} ${C}" stroke-dashoffset="${-a}"/></g><text x="70" y="76" text-anchor="middle" font-size="26" font-weight="600">${rate}</text></svg>` }),
+    h("div", { class: "dlg" }, h("div", { class: "muted small" }, "Completion rate"), h("div", {}, h("i", { class: "i1" }), h("span", {}, "Finished"), " ", h("b", {}, nf(fin))), h("div", {}, h("i", { class: "i2" }), h("span", {}, "Screened out"), " ", h("b", {}, nf(sc)))));
+}
 function kpis(t) {
-  const att = t.fin + t.sc, rate = att ? Math.round((t.fin / att) * 100) + "%" : "-";
-  return h("div", { class: "sum6" }, kpi("Total earned", usd(t.earned), "Confirmed by the agent", true), kpi("Balance on sites", usd(t.bal), "Not withdrawn yet"), kpi("Withdrawn", usd(t.wd), "Paid out"), kpi("Ready to cash out", nf(t.ready), "Balance reached threshold"),
-    kpi("Signed up", nf(t.su) + " / " + nf(t.sites), "Sites with an account"), kpi("Email confirmed", nf(t.cf), "Verified accounts"), kpi("Surveys attempted", nf(att), "Finished + screened out"), kpi("Finished", nf(t.fin), "Completed surveys"), kpi("Screened out", nf(t.sc), "Disqualified"), kpi("Completion rate", rate, att ? "Finished of attempted" : "No attempts yet"));
+  const att = t.fin + t.sc;
+  return h("div", { class: "stack", style: "gap:16px" },
+    h("section", { class: "card hero2" }, h("div", {}, h("div", { class: "lbl" }, "Total earned"), h("div", { class: "big" }, usd(t.earned)), h("div", { class: "small muted" }, "Confirmed by the agent"),
+      h("div", { class: "sub" }, h("div", { class: "pill" }, h("span", {}, "Balance on sites"), h("b", {}, usd(t.bal))), h("div", { class: "pill" }, h("span", {}, "Withdrawn"), h("b", {}, usd(t.wd))), h("div", { class: "pill" }, h("span", {}, "Ready to cash out"), h("b", {}, nf(t.ready))))), donut(t.fin, t.sc)),
+    h("div", { class: "tiles" }, tile("Signed up", nf(t.su) + " / " + nf(t.sites), "Sites with an account", "var(--accent)", t.sites ? (t.su / t.sites) * 100 : 0), tile("Email confirmed", nf(t.cf), "Verified accounts", "var(--mint)", t.su ? (t.cf / t.su) * 100 : 0), tile("Surveys attempted", nf(att), "Finished + screened out", "var(--accent)"), tile("Finished", nf(t.fin), "Completed surveys", "var(--mint)", att ? (t.fin / att) * 100 : 0), tile("Screened out", nf(t.sc), "Disqualified", "var(--peach)", att ? (t.sc / att) * 100 : 0)));
 }
 function lineChart(title, series, unit) {
   const pts = S.snaps; const W = 560, H = 190, L = 44, R = 10, T = 12, B = 26;
@@ -47,7 +54,7 @@ function lineChart(title, series, unit) {
   for (let i = 0; i <= 3; i++) { const v = (max * i) / 3, y = Y(v); g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" class="grd"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" class="axt">${fmt(v)}</text>`; }
   const d0 = new Date(x0).toLocaleDateString("en-GB", { day: "numeric", month: "short" }), d1 = new Date(x1).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   g += `<text x="${L}" y="${H - 6}" class="axt">${d0}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" class="axt">${d1}</text>`;
-  for (const s of series) { const path = pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + " " + Y(p[s.k]).toFixed(1)).join(" "); g += `<path d="${path}" class="ln ${s.c}"/>` + pts.map((p) => `<circle cx="${X(p.ts).toFixed(1)}" cy="${Y(p[s.k]).toFixed(1)}" r="3" class="dt ${s.c}"/>`).join(""); }
+  for (const [si, s] of series.entries()) { const path = pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + " " + Y(p[s.k]).toFixed(1)).join(" "); if (si === 0 && pts.length > 1) g += `<defs><linearGradient id="ag${s.k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style="stop-color:var(--accent);stop-opacity:.28"/><stop offset="1" style="stop-color:var(--accent);stop-opacity:0"/></linearGradient></defs><path d="${path} L${X(pts[pts.length - 1].ts).toFixed(1)} ${Y(0)} L${X(pts[0].ts).toFixed(1)} ${Y(0)}Z" fill="url(#ag${s.k})" class="ar"/>`; g += `<path d="${path}" class="ln ${s.c}"/>` + (pts.length > 14 ? [pts[pts.length - 1]] : pts).map((p) => `<circle cx="${X(p.ts).toFixed(1)}" cy="${Y(p[s.k]).toFixed(1)}" r="4" class="dt ${s.c}"/>`).join(""); }
   return h("div", { class: "card chart" }, h("div", { class: "row spread" }, h("h3", {}, title), h("div", { class: "legend small" }, series.map((s) => h("span", {}, h("i", { class: "sw " + s.c }), s.l)))), svg(W, H, g, title));
 }
 function barChart(title, rows, fmt, empty) {
@@ -101,7 +108,7 @@ async function dash() {
       h("div", { class: "grow" }, h("label", { class: "small muted", for: "pe" }, "Payout email, the one given to sites to get paid"), email),
       h("div", { class: "row" }, h("button", { class: "btn pri" }, "Save"), h("button", { type: "button", class: "btn", onclick: copy }, "Copy")),
       h("p", { class: "small muted", style: "flex-basis:100%;margin:0" }, "This is a note for copying. It does not change settings on any other site.")),
-    h("h2", { style: "margin:6px 0 0" }, "All sites"),
+    h("h2", { class: "sec" }, "All sites"),
     h("div", { class: "row filters" }, h("div", { class: "grow", style: "min-width:200px" }, q), f({ all: "All statuses", ...STATE }, "state", "Status"), f(Object.fromEntries(kinds.map((k) => [k, k === "all" ? "All types" : k])), "kind", "Type"), f({ all: "Egypt: any", yes: "Egypt: yes", no: "Egypt: no", unknown: "Egypt: unknown" }, "egypt", "Egypt"), f({ all: "Flags: any", flagged: "Flagged only", clean: "Hide flagged" }, "flags", "Flags"), f({ earned: "Sort: earned", surveys: "Sort: surveys", balance: "Sort: balance", name: "Sort: name" }, "sort", "Sort"),
       h("label", { class: "chk small" }, h("input", { type: "checkbox", checked: S.active, onchange: (e) => { S.active = e.target.checked; S.shown = 50; draw(); } }), "Signed up only"),
       h("label", { class: "chk small" }, h("input", { type: "checkbox", checked: S.closed, onchange: (e) => { S.closed = e.target.checked; S.shown = 50; draw(); } }), "Show closed")),
