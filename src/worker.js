@@ -2,9 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { HttpError, bad, json, clean, rid, now, sha256, isEmail } from "./core.js";
 import { CATALOG } from "./catalog.js";
 
-// Private, single-owner results dashboard. The owner signs in with the admin key (read-only view).
+// Private, single-owner results dashboard. The owner signs in with a site-specific key (OWNER_HASH secret holds its SHA-256) (read-only view).
 // The survey agent pushes a snapshot with a bearer token (PUSH_HASH secret holds its SHA-256).
-const OWNER_HASH = "3954f4c578cae100a111e4a8e3f3a02ed85d1f71944dacd76fb23b0eea2779e0";
 const CATVER = 4;
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "site";
 const norm = (s) => String(s || "").toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/.*$/, "").replace(/[^a-z0-9\u0600-\u06ff]+/g, "");
@@ -34,6 +33,7 @@ export class Hub extends DurableObject {
       ctx.storage.kv.put("schema", "d4");
     }
     this.seed();
+    if (env.OWNER_HASH && this.cfg("ownerfp") !== env.OWNER_HASH) { this.run("DELETE FROM sess"); this.setCfg("ownerfp", env.OWNER_HASH); }
   }
   q(sql, ...a) { return [...this.sql.exec(sql, ...a)]; }
   one(sql, ...a) { return this.q(sql, ...a)[0]; }
@@ -83,7 +83,7 @@ export class Hub extends DurableObject {
       const ip = req.headers.get("cf-connecting-ip") || "0";
       if (path === "/api/login" && method === "POST") {
         this.limit("login:" + ip, 8, 600e3);
-        if ((await sha256(String(body.key || ""))) !== OWNER_HASH) bad("That key is not correct.", 403);
+        if (!this.env.OWNER_HASH || (await sha256(String(body.key || ""))) !== this.env.OWNER_HASH) bad("That key is not correct.", 403);
         const sid = rid(24); this.run("DELETE FROM sess WHERE exp<?", now()); this.run("INSERT INTO sess(h,exp) VALUES(?,?)", await sha256(sid), now() + 30 * 864e5);
         return json({ ok: true }, 200, { "set-cookie": `sid=${sid}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000` });
       }
