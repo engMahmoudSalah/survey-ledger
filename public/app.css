@@ -97,3 +97,4 @@ ol.sites{gap:0;background:var(--surface);border:1px solid var(--border);border-r
 .tiles{gap:18px}}
 @media (min-width:1700px){.hero2 .big{font-size:4rem}.charts{grid-template-columns:repeat(3,1fr)}}
 .topbar .in{max-width:1440px}
+.who{flex:0 0 auto}.ctl{flex:0 0 auto}
