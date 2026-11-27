@@ -88,11 +88,11 @@ function row(s) {
 const sel = (opts, val, on, label) => h("select", { "aria-label": label, onchange: (ev) => on(ev.target.value) }, Object.entries(opts).map(([k, v]) => h("option", { value: k, selected: k === val }, v)));
 async function dash() {
   await load();
-  const holder = h("div", { class: "stack" }), list = h("ol", { class: "sites", "aria-label": "Sites" }), more = h("div", { class: "row", style: "justify-content:center" }), count = h("p", { class: "small muted" });
+  const head = h("li", { class: "thead", "aria-hidden": "true" }, h("span", {}, "Site"), h("div", { class: "ctl" }, ["Finished", "Screened out", "Earned", "Balance", "Withdrawn", "Threshold", "Payout", "Egypt"].map((k) => h("span", {}, k)))), holder = h("div", { class: "stack" }), list = h("ol", { class: "sites", "aria-label": "Sites" }), more = h("div", { class: "row", style: "justify-content:center" }), count = h("p", { class: "small muted" });
   const kinds = ["all", ...new Set(S.sites.map((s) => s.kind || "Other"))].sort((a, b) => (a === "all" ? -1 : b === "all" ? 1 : a.localeCompare(b)));
   const draw = () => {
     const rows = filtered();
-    list.replaceChildren(...(rows.length ? rows.slice(0, S.shown).map(row) : [h("li", { class: "card empty" }, emptyIcon("search-x"), h("p", {}, "No sites match these filters."))]));
+    list.replaceChildren(...(rows.length ? [head, ...rows.slice(0, S.shown).map(row)] : [h("li", { class: "card empty" }, emptyIcon("search-x"), h("p", {}, "No sites match these filters."))]));
     more.replaceChildren(...(rows.length > S.shown ? [h("button", { class: "btn", onclick: () => { S.shown += 80; draw(); } }, `Show more (${rows.length - S.shown} left)`)] : []));
     count.textContent = `${rows.length} shown of ${S.sites.length} sites.`;
   };
