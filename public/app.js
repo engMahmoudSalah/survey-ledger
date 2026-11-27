@@ -12,7 +12,7 @@ const STATE = { not_started: "Not started", signed_up: "Signed up", verified: "V
 const EGY = { yes: "Egypt: yes", no: "Egypt: no", unknown: "Egypt: unknown" };
 const flagOf = (s) => /shut down|closed/i.test(s.src_status) ? "Dead site" : /^scam$/i.test(s.kind) ? "Flagged scam" : /lead generator|recruiter/i.test(s.kind) || /does not pay you directly/i.test(s.mincash) ? "Not a survey site" : "";
 const svg = (w, hh, inner, label) => h("div", { html: `<svg viewBox="0 0 ${w} ${hh}" width="100%" role="img" aria-label="${label}" class="ch">${inner}</svg>` });
-const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
+const ago = (t) => { const ar = document.documentElement.lang === "ar"; if (ar && t) { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "الآن" : m < 60 ? "قبل " + m + " دقيقة" : m < 1440 ? "قبل " + Math.round(m / 60) + " ساعة" : "قبل " + Math.round(m / 1440) + " يوم"; } if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
 
 function shell(content) {
   app.replaceChildren(h("header", { class: "topbar" }, h("div", { class: "in" }, h("a", { class: "brand", href: "/" }, h("span", { class: "lg", "aria-hidden": "true", html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>' }), h("span", {}, "Payout Ledger")), h("div", { class: "grow" }),
