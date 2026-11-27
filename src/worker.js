@@ -1,119 +1,151 @@
-import { BaseHub, makeWorker, bad, clean, rid, now, isEmail } from "./core.js";
+import { DurableObject } from "cloudflare:workers";
+import { HttpError, bad, json, clean, rid, now, sha256, isEmail } from "./core.js";
 import { CATALOG } from "./catalog.js";
 
-const LIMITS = { free: { sites: 800 }, pro: { sites: 5000 } };
-const CATVER = 2;
-const STATES = ["not_started", "signed_up", "verified"];
-const TRI = ["unknown", "yes", "no"];
-const EGY = ["unknown", "listed", "works", "blocked"];
+// Private, single-owner results dashboard. The owner signs in with the admin key (read-only view).
+// The survey agent pushes a snapshot with a bearer token (PUSH_HASH secret holds its SHA-256).
+const OWNER_HASH = "3954f4c578cae100a111e4a8e3f3a02ed85d1f71944dacd76fb23b0eea2779e0";
+const CATVER = 4;
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "site";
-const money = (v, label) => {
-  if (v === null || v === undefined || v === "") return null;
-  const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 1e7) bad(`${label} must be a number between 0 and 10,000,000.`);
+const norm = (s) => String(s || "").toLowerCase().replace(/^https?:\/\/(www\.)?/, "").replace(/\/.*$/, "").replace(/[^a-z0-9\u0600-\u06ff]+/g, "");
+const num = (v, label, max = 1e7) => {
+  if (v === null || v === undefined || v === "") return 0;
+  const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > max) bad(`${label} must be a number from 0 to ${max}.`);
   return Math.round(n * 100) / 100;
 };
+const int = (v, label) => Math.round(num(v, label, 1e6));
+const bool = (v) => (v === true || v === 1 || v === "yes" || v === "true" ? 1 : 0);
 const cleanUrl = (u) => {
   u = String(u || "").trim(); if (!u) return "";
   if (!/^[a-z][a-z0-9+.-]*:/i.test(u)) u = "https://" + u;
-  let x; try { x = new URL(u); } catch { bad("That site link does not look valid."); }
-  if (!["http:", "https:"].includes(x.protocol) || x.username || x.password) bad("Use a plain http or https link without a username or password.");
-  return x.toString().slice(0, 500);
+  try { const x = new URL(u); if (!["http:", "https:"].includes(x.protocol) || x.username || x.password) return ""; return x.toString().slice(0, 300); } catch { return ""; }
 };
 
-export class Hub extends BaseHub {
-  adminHash() { return "3954f4c578cae100a111e4a8e3f3a02ed85d1f71944dacd76fb23b0eea2779e0"; }
-  schemaSQL() {
-    return `CREATE TABLE IF NOT EXISTS sites(owner TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', src_status TEXT NOT NULL DEFAULT '', trust TEXT NOT NULL DEFAULT '', mincash TEXT NOT NULL DEFAULT '', egypt_src TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT 'not_started', balance REAL NOT NULL DEFAULT 0, withdrawn REAL NOT NULL DEFAULT 0, threshold REAL, paypal TEXT NOT NULL DEFAULT 'unknown', egypt TEXT NOT NULL DEFAULT 'unknown', closed INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', custom INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, PRIMARY KEY(owner,id));
-CREATE TABLE IF NOT EXISTS settings(owner TEXT PRIMARY KEY, payout_email TEXT NOT NULL DEFAULT '', seeded INTEGER NOT NULL DEFAULT 0)`;
+export class Hub extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env); this.sql = ctx.storage.sql; this.env = env;
+    if (ctx.storage.kv.get("schema") !== "d4") {
+      for (const t of ["users", "sessions", "audit", "rl", "sites", "settings", "s2", "snaps", "cfg"]) { try { this.sql.exec("DROP TABLE IF EXISTS " + t); } catch { /* none */ } }
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS s2(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '', src_status TEXT NOT NULL DEFAULT '', trust TEXT NOT NULL DEFAULT '', mincash TEXT NOT NULL DEFAULT '', egypt_src TEXT NOT NULL DEFAULT '', caution TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '', signed_up INTEGER NOT NULL DEFAULT 0, confirmed INTEGER NOT NULL DEFAULT 0, profile INTEGER NOT NULL DEFAULT 0, finished INTEGER NOT NULL DEFAULT 0, screened INTEGER NOT NULL DEFAULT 0, earned REAL NOT NULL DEFAULT 0, balance REAL NOT NULL DEFAULT 0, withdrawn REAL NOT NULL DEFAULT 0, threshold REAL, payout TEXT NOT NULL DEFAULT '', egypt TEXT NOT NULL DEFAULT 'unknown', closed INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', added INTEGER NOT NULL DEFAULT 0, updated INTEGER)`);
+      this.sql.exec("CREATE TABLE IF NOT EXISTS snaps(ts INTEGER PRIMARY KEY, signed_up INTEGER, confirmed INTEGER, finished INTEGER, screened INTEGER, earned REAL, balance REAL, withdrawn REAL)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS sess(h TEXT PRIMARY KEY, exp INTEGER NOT NULL)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS rl(k TEXT PRIMARY KEY, win INTEGER, n INTEGER)");
+      this.sql.exec("CREATE TABLE IF NOT EXISTS cfg(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+      ctx.storage.kv.put("schema", "d4");
+    }
+    this.seed();
   }
-  lim(u) { return LIMITS[u.plan] || LIMITS.free; }
-  count(uid) { return this.one("SELECT COUNT(*) n FROM sites WHERE owner=?", uid).n; }
-  adminStats() { return { rows: this.one("SELECT COUNT(*) n FROM sites").n, ledgers: this.one("SELECT COUNT(*) n FROM settings WHERE seeded>0").n, started: this.one("SELECT COUNT(*) n FROM sites WHERE state<>'not_started'").n, custom: this.one("SELECT COUNT(*) n FROM sites WHERE custom=1").n }; }
-  purgeUsers(ids) { const n = ids.map(() => "?").join(","); this.run(`DELETE FROM sites WHERE owner IN (${n})`, ...ids); this.run(`DELETE FROM settings WHERE owner IN (${n})`, ...ids); }
-  usage(u) { return [["Sites tracked", this.count(u.id), this.lim(u).sites]]; }
-  exportData(u) { return { settings: this.one("SELECT payout_email FROM settings WHERE owner=?", u.id) || {}, sites: this.q("SELECT * FROM sites WHERE owner=? LIMIT 6000", u.id) }; }
-  insertRow(uid, r, custom) {
-    const id = r.id;
-    this.run("INSERT OR IGNORE INTO sites(owner,id,name,kind,src_status,trust,mincash,egypt_src,source,url,egypt,closed,custom,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-      uid, id, r.name, r.kind, r.src_status, r.trust, r.mincash, r.egypt_src, r.source, r.url || "", /^egypt: listed/i.test(r.egypt_src) ? "listed" : "unknown",
-      /shut down|closed/i.test(r.src_status) || /^scam$/i.test(r.kind) ? 1 : 0, custom ? 1 : 0, now());
+  q(sql, ...a) { return [...this.sql.exec(sql, ...a)]; }
+  one(sql, ...a) { return this.q(sql, ...a)[0]; }
+  run(sql, ...a) { this.sql.exec(sql, ...a); }
+  cfg(k) { const r = this.one("SELECT v FROM cfg WHERE k=?", k); return r ? r.v : ""; }
+  setCfg(k, v) { this.run("INSERT INTO cfg(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v); }
+  limit(key, max, windowMs) {
+    const w = Math.floor(now() / windowMs), r = this.one("SELECT win,n FROM rl WHERE k=?", key);
+    if (!r || r.win !== w) { this.run("INSERT OR REPLACE INTO rl(k,win,n) VALUES(?,?,1)", key, w); return; }
+    if (r.n >= max) bad("Too many attempts. Please wait a few minutes and try again.", 429);
+    this.run("UPDATE rl SET n=n+1 WHERE k=?", key);
   }
-  seed(u) {
-    const s = this.one("SELECT seeded FROM settings WHERE owner=?", u.id);
-    if (s && s.seeded >= CATVER) return;
-    const used = new Set(); let added = 0;
+  insertSite(id, name, f) {
+    this.run("INSERT OR IGNORE INTO s2(id,name,kind,src_status,trust,mincash,egypt_src,caution,source,added,closed) VALUES(?,?,?,?,?,?,?,?,?,?,?)", id, name, f.kind || "", f.src_status || "", f.trust || "", f.mincash || "", f.egypt_src || "", f.caution || "", f.source || "", f.added ? 1 : 0,
+      /shut down|closed/i.test(f.src_status || "") || /^scam$/i.test(f.kind || "") ? 1 : 0);
+  }
+  seed() {
+    if (this.cfg("catver") === String(CATVER)) return;
+    const used = new Set(this.q("SELECT id FROM s2").map((r) => r.id));
+    const have = new Set(this.q("SELECT name FROM s2").map((r) => r.name.toLowerCase()));
     for (const c of CATALOG) {
-      if (this.count(u.id) + added >= this.lim(u).sites) break;
+      if (have.has(c[0].toLowerCase())) continue;
       let id = slug(c[0]), k = 2; while (used.has(id)) id = slug(c[0]) + "-" + k++; used.add(id);
-      this.insertRow(u.id, { id, name: c[0], kind: c[1], src_status: c[2], trust: c[3], mincash: c[4], egypt_src: c[5], source: c[6] }, false); added++;
+      this.insertSite(id, c[0], { kind: c[1], src_status: c[2], trust: c[3], mincash: c[4], egypt_src: c[5], source: c[6], caution: c[7] });
     }
-    this.run("INSERT INTO settings(owner,seeded) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET seeded=excluded.seeded", u.id, CATVER);
+    this.setCfg("catver", String(CATVER));
   }
-  uniqueId(uid, name) { let id = slug(name), k = 2; while (this.one("SELECT 1 x FROM sites WHERE owner=? AND id=?", uid, id)) id = slug(name) + "-" + k++; return id; }
-  async app(c) {
-    const { path, method, body } = c; let m;
-    if (path === "/api/plans" && method === "GET") return { plans: [
-      { id: "free", name: "Free", price: "$0", features: ["800 sites in your ledger", "Totals and payout-ready alerts", "CSV import and export"] },
-      { id: "pro", name: "Pro", price: "$3/mo", features: ["5,000 sites", "Priority support"] }] };
-    const u = this.need(c);
-    if (path === "/api/data" && method === "GET") {
-      this.seed(u);
-      const st = this.one("SELECT payout_email FROM settings WHERE owner=?", u.id);
-      return { sites: this.q("SELECT id,name,kind,src_status,trust,mincash,egypt_src,source,url,state,balance,withdrawn,threshold,paypal,egypt,closed,note,custom FROM sites WHERE owner=? ORDER BY closed, name COLLATE NOCASE", u.id), payout_email: st ? st.payout_email : "", limit: this.lim(u).sites };
-    }
-    if (path === "/api/settings" && method === "POST") {
-      const e = clean(body.payout_email, 200);
-      if (e && !isEmail(e)) bad("That email address does not look valid.");
-      this.run("INSERT INTO settings(owner,payout_email,seeded) VALUES(?,?,0) ON CONFLICT(owner) DO UPDATE SET payout_email=excluded.payout_email", u.id, e);
-      return { ok: true };
-    }
-    if (path === "/api/sites" && method === "POST") {
-      const name = clean(body.name, 80); if (name.length < 2) bad("Give the site a name.");
-      if (this.count(u.id) >= this.lim(u).sites) bad(`Your ${u.plan} plan holds ${this.lim(u).sites} sites. Pro is coming soon.`, 402);
-      this.limit("add:" + u.id, 60, 600e3);
-      const id = this.uniqueId(u.id, name);
-      this.insertRow(u.id, { id, name, kind: clean(body.kind, 40), src_status: "", trust: "", mincash: clean(body.mincash, 80), egypt_src: "", source: "added by you", url: cleanUrl(body.url) }, true);
-      return { id };
-    }
-    if (path === "/api/import" && method === "POST") {
-      const list = Array.isArray(body.rows) ? body.rows.slice(0, 1000) : []; if (!list.length) bad("Nothing to import.");
-      this.limit("imp:" + u.id, 10, 600e3);
-      const have = new Set(this.q("SELECT lower(name) n FROM sites WHERE owner=?", u.id).map((r) => r.n));
-      let room = this.lim(u).sites - this.count(u.id), added = 0, skipped = 0;
-      for (const r of list) {
-        const name = clean(r && r.name, 80);
-        if (name.length < 2 || have.has(name.toLowerCase()) || room <= 0) { skipped++; continue; }
-        have.add(name.toLowerCase());
-        this.insertRow(u.id, { id: this.uniqueId(u.id, name), name, kind: clean(r.type || r.kind, 40), src_status: clean(r.status, 40), trust: clean(r.trustpilot, 40), mincash: clean(r.min_cashout, 80), egypt_src: clean(r.egypt, 40), source: clean(r.source, 60) || "import", url: "" }, false);
-        room--; added++;
+  findSite(name, url) {
+    const n = norm(name), u = norm(url);
+    const all = this.q("SELECT id,name,url FROM s2");
+    return all.find((s) => norm(s.name) === n) || (u && all.find((s) => s.url && norm(s.url) === u));
+  }
+  async owner(req) {
+    const m = (req.headers.get("cookie") || "").match(/(?:^|;\s*)sid=([a-f0-9]{48})/); if (!m) return false;
+    const s = this.one("SELECT exp FROM sess WHERE h=?", await sha256(m[1])); return !!(s && s.exp > now());
+  }
+  async fetch(req) {
+    const url = new URL(req.url), path = url.pathname, method = req.method;
+    try {
+      let body = {};
+      if (method !== "GET" && method !== "HEAD") {
+        const origin = req.headers.get("origin"); if (origin && new URL(origin).host !== url.host) bad("Cross-site request blocked.", 403);
+        const txt = await req.text(); if (txt.length > 900000) bad("Request too large.", 413);
+        if (txt) { try { body = JSON.parse(txt); } catch { bad("Invalid request body."); } }
+        if (!body || typeof body !== "object" || Array.isArray(body)) bad("Send a JSON object.");
       }
-      this.audit(u.id, "import_sites", `${added} added`);
-      return { added, skipped };
-    }
-    if ((m = path.match(/^\/api\/sites\/([a-z0-9\u0600-\u06ff-]{1,70})$/))) {
-      const s = this.one("SELECT * FROM sites WHERE owner=? AND id=?", u.id, m[1]); if (!s) bad("Site not found.", 404);
-      if (method === "DELETE") {
-        if (!s.custom) bad("Sites from the research list can be marked closed instead of deleted.", 400);
-        this.run("DELETE FROM sites WHERE owner=? AND id=?", u.id, s.id); return { ok: true };
+      const ip = req.headers.get("cf-connecting-ip") || "0";
+      if (path === "/api/login" && method === "POST") {
+        this.limit("login:" + ip, 8, 600e3);
+        if ((await sha256(String(body.key || ""))) !== OWNER_HASH) bad("That key is not correct.", 403);
+        const sid = rid(24); this.run("DELETE FROM sess WHERE exp<?", now()); this.run("INSERT INTO sess(h,exp) VALUES(?,?)", await sha256(sid), now() + 30 * 864e5);
+        return json({ ok: true }, 200, { "set-cookie": `sid=${sid}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=2592000` });
       }
-      if (method === "POST") {
-        const f = {};
-        if (body.state !== undefined) { if (!STATES.includes(body.state)) bad("Unknown status."); f.state = body.state; }
-        if (body.balance !== undefined) f.balance = money(body.balance, "Balance") ?? 0;
-        if (body.withdrawn !== undefined) f.withdrawn = money(body.withdrawn, "Withdrawn") ?? 0;
-        if (body.threshold !== undefined) f.threshold = money(body.threshold, "Payout threshold");
-        if (body.paypal !== undefined) { if (!TRI.includes(body.paypal)) bad("Unknown PayPal value."); f.paypal = body.paypal; }
-        if (body.egypt !== undefined) { if (!EGY.includes(body.egypt)) bad("Unknown Egypt value."); f.egypt = body.egypt; }
-        if (body.closed !== undefined) f.closed = body.closed ? 1 : 0;
-        if (body.note !== undefined) f.note = clean(body.note, 500);
-        if (body.url !== undefined) f.url = cleanUrl(body.url);
-        if (s.custom && body.name !== undefined) { const n = clean(body.name, 80); if (n.length < 2) bad("Give the site a name."); f.name = n; }
-        const keys = Object.keys(f); if (!keys.length) return { ok: true };
-        this.run(`UPDATE sites SET ${keys.map((k) => k + "=?").join(",")},updated=? WHERE owner=? AND id=?`, ...keys.map((k) => f[k]), now(), u.id, s.id);
-        return { ok: true };
+      if (path === "/api/logout" && method === "POST") {
+        const m = (req.headers.get("cookie") || "").match(/(?:^|;\s*)sid=([a-f0-9]{48})/); if (m) this.run("DELETE FROM sess WHERE h=?", await sha256(m[1]));
+        return json({ ok: true }, 200, { "set-cookie": "sid=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0" });
       }
+      if (path === "/api/me" && method === "GET") return json({ owner: await this.owner(req) });
+      if (path === "/api/push" && method === "POST") {
+        const auth = (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "");
+        this.limit("push:" + ip, 120, 600e3);
+        if (!this.env.PUSH_HASH || (await sha256(auth)) !== this.env.PUSH_HASH) bad("Invalid or missing push token.", 401);
+        return json(this.push(body));
+      }
+      if (!(await this.owner(req))) bad("Please sign in.", 401);
+      if (path === "/api/dashboard" && method === "GET") return json(this.dashboard());
+      if (path === "/api/settings" && method === "POST") {
+        const e = clean(body.payout_email, 200); if (e && !isEmail(e)) bad("That email address does not look valid.");
+        this.setCfg("payout_email", e); return json({ ok: true });
+      }
+      bad("Not found.", 404);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      console.error(String(e && e.stack || e)); return json({ error: "Something went wrong on our side. Please try again." }, 500);
     }
-    return null;
+  }
+  push(b) {
+    const list = Array.isArray(b.sites) ? b.sites : null; if (!list) bad("Send {sites:[...]}.");
+    if (list.length > 600) bad("Too many sites in one push (max 600).");
+    if (b.payout_email !== undefined) { const e = clean(b.payout_email, 200); if (e && !isEmail(e)) bad("payout_email is not a valid email."); this.setCfg("payout_email", e); }
+    // Replace-all: reset every site's agent fields, then apply the snapshot.
+    this.run("UPDATE s2 SET signed_up=0,confirmed=0,profile=0,finished=0,screened=0,earned=0,balance=0,withdrawn=0,threshold=NULL,payout='',egypt='unknown',note='',url='',updated=NULL");
+    let matched = 0, created = 0; const t = now();
+    for (const x of list) {
+      const name = clean(x && (x.site || x.name), 80); if (name.length < 2) continue;
+      let s = this.findSite(name, x.url);
+      if (!s) { let id = slug(name), k = 2; while (this.one("SELECT 1 x FROM s2 WHERE id=?", id)) id = slug(name) + "-" + k++; this.insertSite(id, name, { source: "added by agent", added: 1 }); s = { id }; created++; } else matched++;
+      const egypt = ["yes", "no", "unknown"].includes(String(x.egypt)) ? String(x.egypt) : "unknown";
+      const confirmed = bool(x.email_confirmed);
+      this.run("UPDATE s2 SET signed_up=?,confirmed=?,profile=?,finished=?,screened=?,earned=?,balance=?,withdrawn=?,threshold=?,payout=?,egypt=?,note=?,url=?,closed=CASE WHEN ? THEN 1 ELSE closed END,updated=? WHERE id=?",
+        bool(x.signed_up) || confirmed ? 1 : 0, confirmed, bool(x.profile_done), int(x.surveys_finished, "surveys_finished"), int(x.screen_outs, "screen_outs"), num(x.earned_usd, "earned_usd"), num(x.balance_usd, "balance_usd"), num(x.withdrawn_usd, "withdrawn_usd"),
+        x.min_cashout_usd === null || x.min_cashout_usd === undefined || x.min_cashout_usd === "" ? null : num(x.min_cashout_usd, "min_cashout_usd"), clean(x.payout, 60), egypt, clean(x.note, 400), cleanUrl(x.url), bool(x.closed), t, s.id);
+    }
+    const a = this.one("SELECT COALESCE(SUM(signed_up),0) su, COALESCE(SUM(confirmed),0) cf, COALESCE(SUM(finished),0) f, COALESCE(SUM(screened),0) sc, COALESCE(SUM(earned),0) e, COALESCE(SUM(balance),0) b, COALESCE(SUM(withdrawn),0) w FROM s2");
+    const ts = Math.max(t, (this.one("SELECT COALESCE(MAX(ts),0) m FROM snaps").m || 0) + 1);
+    this.run("INSERT INTO snaps(ts,signed_up,confirmed,finished,screened,earned,balance,withdrawn) VALUES(?,?,?,?,?,?,?,?)", ts, a.su, a.cf, a.f, a.sc, a.e, a.b, a.w);
+    this.run("DELETE FROM snaps WHERE ts < (SELECT ts FROM snaps ORDER BY ts DESC LIMIT 1 OFFSET 1500)");
+    this.setCfg("last_push", String(t)); this.setCfg("pushes", String((Number(this.cfg("pushes")) || 0) + 1));
+    return { ok: true, matched, created, totals: { signed_up: a.su, confirmed: a.cf, finished: a.f, screened: a.sc, earned: a.e, balance: a.b, withdrawn: a.w } };
+  }
+  dashboard() {
+    return {
+      sites: this.q("SELECT id,name,kind,src_status,trust,mincash,egypt_src,caution,source,url,signed_up,confirmed,profile,finished,screened,earned,balance,withdrawn,threshold,payout,egypt,closed,note,added,updated FROM s2 ORDER BY closed, name COLLATE NOCASE"),
+      snaps: this.q("SELECT * FROM snaps ORDER BY ts DESC LIMIT 200").reverse(),
+      payout_email: this.cfg("payout_email"), last_push: Number(this.cfg("last_push")) || 0, pushes: Number(this.cfg("pushes")) || 0,
+    };
   }
 }
-export default makeWorker("HUB");
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith("/api/")) return env.HUB.get(env.HUB.idFromName("main")).fetch(request);
+    return env.ASSETS.fetch(request);
+  },
+};

@@ -1,156 +1,116 @@
 import { setup as i18n } from "/i18n.js";
 import { D as AD, R as AR } from "/ar.js";
 i18n(AD, AR);
-import { $, h, api, siteFooter, byMahmoudView, toast, guard, modal, initTheme, field, authForm, plansView, adminView, emptyIcon, sessionsCard } from "/kit.js";
+import { $, h, api, siteFooter, byMahmoudView, toast, guard, initTheme, field, emptyIcon } from "/kit.js";
 const toggleTheme = initTheme();
-const S = { flags: "all", user: null, sites: [], email: "", limit: 0, q: "", state: "all", kind: "all", paypal: "all", egypt: "all", closed: false, sort: "name", shown: 60 };
+const S = { sites: [], snaps: [], email: "", last: 0, pushes: 0, q: "", state: "all", kind: "all", egypt: "all", flags: "all", closed: false, active: false, sort: "earned", shown: 50 };
 const app = $("#app");
-const STATE = { not_started: "Not started", signed_up: "Signed up", verified: "Verified" };
-const TRI = { unknown: "Unknown", yes: "Yes", no: "No" };
-const EGY = { unknown: "Unknown", listed: "Listed for Egypt", works: "Works in Egypt", blocked: "Blocked in Egypt" };
 const usd = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const flagOf = (s) => /shut down|closed/i.test(s.src_status) ? "Dead site" : /^scam$/i.test(s.kind) ? "Flagged scam" : /lead generator|recruiter/i.test(s.kind) ? "Not a survey site" : /does not pay you directly/i.test(s.mincash) ? "Not a survey site" : "";
-const num = (n) => (Number(n) || 0).toLocaleString("en-US");
+const nf = (n) => (Number(n) || 0).toLocaleString("en-US");
+const stateOf = (s) => (s.confirmed ? "verified" : s.signed_up ? "signed_up" : "not_started");
+const STATE = { not_started: "Not started", signed_up: "Signed up", verified: "Verified" };
+const EGY = { yes: "Egypt: yes", no: "Egypt: no", unknown: "Egypt: unknown" };
+const flagOf = (s) => /shut down|closed/i.test(s.src_status) ? "Dead site" : /^scam$/i.test(s.kind) ? "Flagged scam" : /lead generator|recruiter/i.test(s.kind) || /does not pay you directly/i.test(s.mincash) ? "Not a survey site" : "";
+const svg = (w, hh, inner, label) => h("div", { html: `<svg viewBox="0 0 ${w} ${hh}" width="100%" role="img" aria-label="${label}" class="ch">${inner}</svg>` });
+const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " d ago"; };
 
-function shell(content, active) {
-  const nav = h("nav", { class: "nav", "aria-label": "Main" }, [["#/", "Ledger", "home"], ["#/plans", "Plans", "plans"], ["#/account", "Account", "account"]].concat(S.user && S.user.role === "admin" ? [["#/admin", "Admin", "admin"]] : []).map(([href, t, k]) => h("a", { href, class: active === k ? "on" : "" }, t)));
-  app.replaceChildren(h("header", { class: "topbar" }, h("div", { class: "in" }, h("a", { class: "brand", href: "#/" }, h("span", { class: "lg", "aria-hidden": "true", html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>' }), h("span", {}, "Payout Ledger")), nav, h("button", { class: "btn sm", "aria-label": "Toggle dark mode", onclick: toggleTheme }, "◐"))), h("main", {}, content), siteFooter());
+function shell(content) {
+  app.replaceChildren(h("header", { class: "topbar" }, h("div", { class: "in" }, h("a", { class: "brand", href: "/" }, h("span", { class: "lg", "aria-hidden": "true", html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>' }), h("span", {}, "Payout Ledger")), h("div", { class: "grow" }),
+    S.owner ? h("button", { class: "btn sm", onclick: () => guard(async () => { await api("/api/logout", {}); S.owner = false; route(); }) }, "Log out") : null, h("button", { class: "btn sm", "aria-label": "Toggle dark mode", onclick: toggleTheme }, "◐"))), h("main", {}, content), siteFooter());
 }
-function publicShell(content) {
-  app.replaceChildren(h("header", { class: "topbar" }, h("div", { class: "in" }, h("a", { class: "brand", href: "#/" }, h("span", { class: "lg", "aria-hidden": "true", html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 7h14M5 12h14M5 17h9"/></svg>' }), "Payout Ledger"), h("div", { class: "grow" }), h("button", { class: "btn sm", "aria-label": "Toggle dark mode", onclick: toggleTheme }, "◐"))), h("main", {}, content), siteFooter());
+function login() {
+  const k = h("input", { type: "password", autocomplete: "current-password", placeholder: "Owner key", "aria-label": "Owner key" }), err = h("div", { class: "err", role: "alert" });
+  shell(h("div", { class: "landing" }, h("div", { class: "hero" }, h("h1", {}, "Private results dashboard"), h("p", { class: "muted", style: "max-width:520px;margin:0 auto 18px" }, "Survey sign-ups, results and earnings recorded by the survey agent. Owner only.")),
+    h("div", { class: "row", style: "justify-content:center" }, h("form", { class: "card stack auth", onsubmit: (e) => { e.preventDefault(); err.textContent = ""; api("/api/login", { key: k.value }).then(() => { S.owner = true; route(); }).catch((x) => { err.textContent = x.message; }); } },
+      h("h2", {}, "Sign in"), field("Owner key", k), err, h("button", { class: "btn pri" }, "Open dashboard")))));
 }
-const bookArt = `<svg class="book" viewBox="0 0 220 150" width="230" aria-hidden="true"><path class="pg" d="M12 22q49-12 98 6v110q-49-18-98-6z"/><path class="pg" d="M208 22q-49-12-98 6v110q49-18 98-6z"/><g class="ln"><path d="M28 50q32-6 66 4M28 68q32-6 66 4M28 86q32-6 66 4M28 104q32-6 66 4"/><path d="M126 54q34-10 66-4M126 72q34-10 66-4M126 90q34-10 66-4"/></g><circle class="stamp" cx="160" cy="108" r="17"/><path class="stk" d="M152 108l6 6 10-12"/></svg>`;
-function landing() {
-  publicShell(h("div", { class: "landing" }, h("div", { class: "hero" }, h("div", { html: bookArt }), h("h1", {}, "Every paid survey site, one honest ledger"),
-    h("p", { class: "muted", style: "max-width:560px;margin:0 auto 18px" }, "Track where you signed up, what each site owes you, what you already withdrew and when you can cash out. Only the numbers you type in count.")),
-    h("div", { class: "row", style: "justify-content:center" }, authForm((u) => { S.user = u; route(); }, { title: "Open your ledger", sub: "Log in or create a free account." })),
-    h("div", { class: "notes" }, [["Your numbers only", "Totals add up what you enter. Nothing is guessed or pulled from other sites."], ["Closed sites stay visible", "Shut-down and scam-flagged sites are marked closed and kept out of your way."], ["No passwords here", "Never type a site password into this page. The ledger stores no logins."]].map(([a, b]) => h("div", { class: "note" }, h("h3", {}, a), h("p", { class: "muted small" }, b))))));
-}
-async function load() { const d = await api("/api/data"); S.sites = d.sites; S.email = d.payout_email; S.limit = d.limit; }
+async function load() { const d = await api("/api/dashboard"); S.sites = d.sites; S.snaps = d.snaps; S.email = d.payout_email; S.last = d.last_push; S.pushes = d.pushes; }
 function totals() {
-  let bal = 0, wd = 0, started = 0, ready = 0, open = 0, paypal = 0;
-  for (const s of S.sites) { bal += s.balance; wd += s.withdrawn; if (!s.closed) { open++; if (s.paypal === "yes") paypal++; } if (s.state !== "not_started") started++; if (!s.closed && s.threshold > 0 && s.balance >= s.threshold) ready++; }
-  return { bal, wd, earned: bal + wd, started, ready, open, paypal };
+  const t = { su: 0, cf: 0, prof: 0, fin: 0, sc: 0, earned: 0, bal: 0, wd: 0, ready: 0, sites: S.sites.length, flagged: 0 };
+  for (const s of S.sites) { t.su += s.signed_up; t.cf += s.confirmed; t.prof += s.profile; t.fin += s.finished; t.sc += s.screened; t.earned += s.earned; t.bal += s.balance; t.wd += s.withdrawn; if (!s.closed && s.threshold > 0 && s.balance >= s.threshold) t.ready++; if (flagOf(s)) t.flagged++; }
+  return t;
+}
+const kpi = (l, v, d, hot) => h("div", { class: "cell" + (hot ? " hot" : "") }, h("div", { class: "lbl small" }, l), h("div", { class: "val" }, v), h("div", { class: "small muted" }, d));
+function kpis(t) {
+  const att = t.fin + t.sc, rate = att ? Math.round((t.fin / att) * 100) + "%" : "-";
+  return h("div", { class: "sum6" }, kpi("Total earned", usd(t.earned), "Confirmed by the agent", true), kpi("Balance on sites", usd(t.bal), "Not withdrawn yet"), kpi("Withdrawn", usd(t.wd), "Paid out"), kpi("Ready to cash out", nf(t.ready), "Balance reached threshold"),
+    kpi("Signed up", nf(t.su) + " / " + nf(t.sites), "Sites with an account"), kpi("Email confirmed", nf(t.cf), "Verified accounts"), kpi("Surveys attempted", nf(att), "Finished + screened out"), kpi("Finished", nf(t.fin), "Completed surveys"), kpi("Screened out", nf(t.sc), "Disqualified"), kpi("Completion rate", rate, att ? "Finished of attempted" : "No attempts yet"));
+}
+function lineChart(title, series, unit) {
+  const pts = S.snaps; const W = 560, H = 190, L = 44, R = 10, T = 12, B = 26;
+  if (!pts.length) return h("div", { class: "card chart" }, h("h3", {}, title), h("div", { class: "empty-note muted small" }, "No data pushed yet."));
+  const xs = pts.map((p) => p.ts), x0 = xs[0], x1 = Math.max(xs[xs.length - 1], x0 + 3600e3);
+  const max = Math.max(...series.flatMap((s) => pts.map((p) => p[s.k])), unit === "$" ? 0.01 : 1);
+  const X = (t) => L + ((t - x0) / (x1 - x0)) * (W - L - R), Y = (v) => T + (1 - v / max) * (H - T - B);
+  const fmt = (v) => unit === "$" ? "$" + (v < 1 ? v.toFixed(max < 0.1 ? 3 : 2) : v.toFixed(v < 10 ? 2 : 0)) : String(Math.round(v));
+  let g = "";
+  for (let i = 0; i <= 3; i++) { const v = (max * i) / 3, y = Y(v); g += `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" class="grd"/><text x="${L - 6}" y="${y + 4}" text-anchor="end" class="axt">${fmt(v)}</text>`; }
+  const d0 = new Date(x0).toLocaleDateString("en-GB", { day: "numeric", month: "short" }), d1 = new Date(x1).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  g += `<text x="${L}" y="${H - 6}" class="axt">${d0}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" class="axt">${d1}</text>`;
+  for (const s of series) { const path = pts.map((p, i) => (i ? "L" : "M") + X(p.ts).toFixed(1) + " " + Y(p[s.k]).toFixed(1)).join(" "); g += `<path d="${path}" class="ln ${s.c}"/>` + pts.map((p) => `<circle cx="${X(p.ts).toFixed(1)}" cy="${Y(p[s.k]).toFixed(1)}" r="3" class="dt ${s.c}"/>`).join(""); }
+  return h("div", { class: "card chart" }, h("div", { class: "row spread" }, h("h3", {}, title), h("div", { class: "legend small" }, series.map((s) => h("span", {}, h("i", { class: "sw " + s.c }), s.l)))), svg(W, H, g, title));
+}
+function barChart(title, rows, fmt, empty) {
+  const max = Math.max(...rows.map((r) => r.v), 0);
+  return h("div", { class: "card chart" }, h("h3", {}, title), rows.length && max > 0 ? h("div", { class: "bars" }, rows.map((r) => h("div", { class: "bar" }, h("span", { class: "bl small", title: r.l }, r.l), h("span", { class: "bt" }, h("i", { style: `width:${Math.max(2, (r.v / max) * 100)}%`, class: r.c || "" })), h("b", { class: "bv small" }, fmt(r.v))))) : h("div", { class: "empty-note muted small" }, empty));
+}
+function charts(t) {
+  const open = S.sites.filter((s) => !s.closed), ns = open.filter((s) => stateOf(s) === "not_started").length, su = open.filter((s) => stateOf(s) === "signed_up").length, vf = open.filter((s) => stateOf(s) === "verified").length;
+  const funnel = [{ l: "Open sites", v: open.length }, { l: "Signed up", v: su + vf, c: "mid" }, { l: "Email confirmed", v: vf }, { l: "Profile done", v: open.filter((s) => s.profile).length }, { l: "Finished a survey", v: open.filter((s) => s.finished > 0).length }, { l: "Earned money", v: open.filter((s) => s.earned > 0).length }];
+  const eg = ["yes", "no", "unknown"].map((k) => ({ l: EGY[k], v: open.filter((s) => s.egypt === k).length }));
+  const top = [...S.sites].filter((s) => s.earned > 0).sort((a, b) => b.earned - a.earned).slice(0, 8).map((s) => ({ l: s.name, v: s.earned }));
+  const act = [...S.sites].filter((s) => s.finished + s.screened > 0).sort((a, b) => b.finished + b.screened - (a.finished + a.screened)).slice(0, 8).map((s) => ({ l: s.name, v: s.finished + s.screened }));
+  return h("div", { class: "charts" }, lineChart("Earnings over time", [{ k: "earned", l: "Earned", c: "c1" }, { k: "balance", l: "Balance", c: "c2" }], "$"), lineChart("Surveys over time", [{ k: "finished", l: "Finished", c: "c1" }, { k: "screened", l: "Screened out", c: "c3" }], "n"),
+    barChart("Progress funnel", funnel, nf, ""), barChart("Egypt support", eg, nf, ""), barChart("Earnings by site", top, usd, "No earnings recorded yet."), barChart("Surveys attempted by site", act, nf, "No survey attempts recorded yet."));
 }
 function filtered() {
   const q = S.q.toLowerCase().trim();
-  const rows = S.sites.filter((s) => (S.closed || !s.closed) && (S.state === "all" || s.state === S.state) && (S.kind === "all" || (s.kind || "Other") === S.kind) && (S.paypal === "all" || s.paypal === S.paypal) && (S.egypt === "all" || (S.egypt === "yes" ? s.egypt === "listed" || s.egypt === "works" : S.egypt === "no" ? s.egypt === "blocked" : s.egypt === "unknown")) && (S.flags === "all" || (S.flags === "flagged" ? !!flagOf(s) : !flagOf(s))) && (!q || (s.name + " " + s.kind + " " + s.note).toLowerCase().includes(q)));
-  const by = { name: (a, b) => a.name.localeCompare(b.name), balance: (a, b) => b.balance - a.balance || a.name.localeCompare(b.name), trust: (a, b) => (parseFloat((b.trust.match(/[\d.]+/) || [0])[0]) - parseFloat((a.trust.match(/[\d.]+/) || [0])[0])) || a.name.localeCompare(b.name), updated: (a, b) => 0 };
-  return rows.sort(by[S.sort] || by.name);
+  const rows = S.sites.filter((s) => (S.closed || !s.closed) && (!S.active || s.signed_up) && (S.state === "all" || stateOf(s) === S.state) && (S.kind === "all" || (s.kind || "Other") === S.kind) && (S.egypt === "all" || s.egypt === S.egypt) && (S.flags === "all" || (S.flags === "flagged" ? !!flagOf(s) : !flagOf(s))) && (!q || (s.name + " " + s.kind + " " + s.note).toLowerCase().includes(q)));
+  const by = { earned: (a, b) => b.earned - a.earned || b.balance - a.balance || b.finished + b.screened - (a.finished + a.screened) || a.name.localeCompare(b.name), name: (a, b) => a.name.localeCompare(b.name), balance: (a, b) => b.balance - a.balance || a.name.localeCompare(b.name), surveys: (a, b) => b.finished + b.screened - (a.finished + a.screened) || a.name.localeCompare(b.name) };
+  return rows.sort(by[S.sort]);
 }
-const sel = (opts, val, on, label) => { const e = h("select", { "aria-label": label, onchange: (ev) => on(ev.target.value) }, Object.entries(opts).map(([k, v]) => h("option", { value: k, selected: k === val }, v))); return e; };
-function patch(s, data, after) { return guard(async () => { await api("/api/sites/" + s.id, data); Object.assign(s, data); if (after) after(); }); }
-function row(s, redraw) {
-  const ready = !s.closed && s.threshold > 0 && s.balance >= s.threshold;
-  const st = sel(STATE, s.state, (v) => patch(s, { state: v }, redraw), "Status for " + s.name);
-  return h("li", { class: "site s-" + s.state + (s.closed ? " closed" : "") },
-    h("div", { class: "who" }, h("button", { class: "nm", onclick: () => editModal(s, redraw) }, s.name), h("div", { class: "meta small muted" }, [s.kind || "Other", s.mincash && s.mincash !== "-" ? "Min: " + s.mincash : "", s.trust].filter(Boolean).join(" · ")),
-      h("div", { class: "tags" }, s.closed ? h("span", { class: "tg bad" }, "Closed") : null, flagOf(s) ? h("span", { class: "tg bad" }, flagOf(s)) : null, ready ? h("span", { class: "tg ok" }, "Ready to cash out") : null, /renamed/i.test(s.src_status) ? h("span", { class: "tg" }, "Renamed") : null, s.url ? h("a", { class: "tg lnk", href: s.url, target: "_blank", rel: "noopener noreferrer nofollow" }, "Open site ↗") : null)),
-    h("div", { class: "ctl" }, st,
-      h("div", { class: "fig" }, h("span", { class: "k small muted" }, "Balance"), h("b", {}, usd(s.balance))),
-      h("div", { class: "fig" }, h("span", { class: "k small muted" }, "Withdrawn"), h("b", {}, usd(s.withdrawn))),
-      h("div", { class: "fig" }, h("span", { class: "k small muted" }, "Threshold"), h("b", {}, s.threshold == null ? "-" : usd(s.threshold))),
-      h("div", { class: "fig" }, h("span", { class: "k small muted" }, "PayPal"), h("b", {}, TRI[s.paypal])),
-      h("div", { class: "fig" }, h("span", { class: "k small muted" }, "Egypt"), h("b", {}, EGY[s.egypt])),
-      h("button", { class: "btn sm", onclick: () => editModal(s, redraw) }, "Edit")));
+const fig = (k, v) => h("div", { class: "fig" }, h("span", { class: "k small muted" }, k), h("b", {}, v));
+function row(s) {
+  const ready = !s.closed && s.threshold > 0 && s.balance >= s.threshold, st = stateOf(s), fl = flagOf(s);
+  return h("li", { class: "site s-" + st + (s.closed ? " closed" : "") },
+    h("div", { class: "who" }, s.url ? h("a", { class: "nm", href: s.url, target: "_blank", rel: "noopener noreferrer nofollow" }, s.name) : h("span", { class: "nm" }, s.name),
+      h("div", { class: "meta small muted" }, [s.kind || "Other", s.mincash && s.mincash !== "-" ? "Min: " + s.mincash : "", s.trust].filter(Boolean).join(" · ")), s.note ? h("div", { class: "small note2" }, s.note) : null, s.caution ? h("div", { class: "small muted" }, s.caution) : null,
+      h("div", { class: "tags" }, h("span", { class: "tg st-" + st }, STATE[st]), s.profile ? h("span", { class: "tg" }, "Profile done") : null, s.closed ? h("span", { class: "tg bad" }, "Closed") : null, s.caution ? h("span", { class: "tg bad", title: s.caution }, "Not recommended") : null, fl && fl !== "Dead site" ? h("span", { class: "tg bad" }, fl) : null, ready ? h("span", { class: "tg ok" }, "Ready to cash out") : null, /^egypt: listed/i.test(s.egypt_src) ? h("span", { class: "tg" }, "Listed for Egypt") : null)),
+    h("div", { class: "ctl" }, fig("Finished", nf(s.finished)), fig("Screened out", nf(s.screened)), fig("Earned", usd(s.earned)), fig("Balance", usd(s.balance)), fig("Withdrawn", usd(s.withdrawn)), fig("Threshold", s.threshold == null ? "-" : usd(s.threshold)), fig("Payout", s.payout || "-"), fig("Egypt", EGY[s.egypt].replace("Egypt: ", "").replace(/^./, (c) => c.toUpperCase()))));
 }
-function editModal(s, redraw) {
-  const num2 = (v) => h("input", { type: "number", inputmode: "decimal", min: "0", step: "0.01", value: v == null ? "" : v });
-  const bal = num2(s.balance), wd = num2(s.withdrawn), th = num2(s.threshold);
-  const state = sel(STATE, s.state, () => {}, "Status"), pp = sel(TRI, s.paypal, () => {}, "PayPal"), eg = sel(EGY, s.egypt, () => {}, "Egypt");
-  const note = h("textarea", { rows: 3, maxlength: 500 }, s.note), url = h("input", { type: "url", value: s.url, placeholder: "https://", maxlength: 500 });
-  const nm = s.custom ? h("input", { value: s.name, maxlength: 80 }) : null;
-  const m = modal(s.name, h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); guard(async () => {
-    const d = { state: state.value, balance: bal.value === "" ? 0 : Number(bal.value), withdrawn: wd.value === "" ? 0 : Number(wd.value), threshold: th.value === "" ? null : Number(th.value), paypal: pp.value, egypt: eg.value, note: note.value, url: url.value };
-    if (nm) d.name = nm.value;
-    await api("/api/sites/" + s.id, d); Object.assign(s, d, { url: url.value.trim() && !/^[a-z][a-z0-9+.-]*:/i.test(url.value.trim()) ? "https://" + url.value.trim() : url.value.trim() }); m.close(); toast("Saved"); redraw(true);
-  }); } },
-    nm ? field("Name", nm) : null, field("Status", state),
-    h("div", { class: "grid2" }, field("Balance now (USD)", bal), field("Withdrawn so far (USD)", wd)), field("Payout threshold (USD)", th, "The balance you need before the site pays out."),
-    h("div", { class: "grid2" }, field("PayPal payout", pp), field("Egypt", eg)), field("Site link", url), field("Notes (no passwords)", note),
-    h("div", { class: "row" }, h("button", { class: "btn pri" }, "Save"),
-      h("button", { type: "button", class: "btn", onclick: () => patch(s, { closed: !s.closed }, () => { m.close(); redraw(true); }) }, s.closed ? "Reopen" : "Mark closed"),
-      s.custom ? h("button", { type: "button", class: "btn danger", onclick: () => confirm("Delete this site from your ledger?") && guard(async () => { await api("/api/sites/" + s.id, null, "DELETE"); S.sites = S.sites.filter((x) => x !== s); m.close(); redraw(true); }) }, "Delete") : null)));
-}
-function addModal(redraw) {
-  const n = h("input", { maxlength: 80, required: true }), k = h("input", { maxlength: 40, placeholder: "Survey panel" }), u = h("input", { type: "url", placeholder: "https://" }), mc = h("input", { maxlength: 80, placeholder: "$10" });
-  const m = modal("Add a site", h("form", { class: "stack", onsubmit: (e) => { e.preventDefault(); guard(async () => { await api("/api/sites", { name: n.value, kind: k.value, url: u.value, mincash: mc.value }); m.close(); await load(); redraw(true); toast("Added"); }); } },
-    field("Name", n), field("Type", k), field("Site link", u), field("Minimum cash-out", mc), h("button", { class: "btn pri" }, "Add")));
-}
-function parseCsv(t) {
-  const rows = []; let r = [], c = "", q = false;
-  for (let i = 0; i < t.length; i++) { const ch = t[i];
-    if (q) { if (ch === '"') { if (t[i + 1] === '"') { c += '"'; i++; } else q = false; } else c += ch; }
-    else if (ch === '"') q = true; else if (ch === ",") { r.push(c); c = ""; } else if (ch === "\n" || ch === "\r") { if (ch === "\r" && t[i + 1] === "\n") i++; r.push(c); c = ""; if (r.some((x) => x.trim())) rows.push(r); r = []; } else c += ch; }
-  r.push(c); if (r.some((x) => x.trim())) rows.push(r); return rows;
-}
-function toolsModal(redraw) {
-  const file = h("input", { type: "file", accept: ".csv,text/csv", "aria-label": "CSV file" });
-  const dl = (name, text) => { const a = h("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: name }); document.body.append(a); a.click(); a.remove(); };
-  const safe = (v) => { v = String(v ?? ""); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  const m = modal("Import / Export", h("div", { class: "stack" }, h("h3", {}, "Import a CSV"), h("p", { class: "muted small" }, "Columns: name, type, status, trustpilot, min_cashout, egypt, source. Only a name is needed. Sites already in your ledger are skipped, and your own numbers are never changed."), file,
-    h("button", { class: "btn pri", onclick: () => guard(async () => {
-      const f = file.files[0]; if (!f) return toast("Choose a file first.", true);
-      const rows = parseCsv(await f.text()); if (rows.length < 2) return toast("No rows found in that file.", true);
-      const head = rows[0].map((x) => x.trim().toLowerCase()); const ix = (k) => head.indexOf(k); if (ix("name") < 0) return toast("The first row needs a name column.", true);
-      const list = rows.slice(1).map((r) => Object.fromEntries(["name", "type", "status", "trustpilot", "min_cashout", "egypt", "source"].map((k) => [k, ix(k) < 0 ? "" : (r[ix(k)] || "").trim()])));
-      const res = await api("/api/import", { rows: list }); m.close(); toast(`Added ${res.added}, skipped ${res.skipped}`); await load(); redraw(true);
-    }) }, "Import"),
-    h("h3", {}, "Export"), h("button", { class: "btn", onclick: () => { const cols = ["name", "type", "status", "balance", "withdrawn", "threshold", "paypal", "egypt", "closed", "note"];
-      dl("payout-ledger.csv", cols.join(",") + "\n" + S.sites.map((s) => [s.name, s.kind, s.state, s.balance, s.withdrawn, s.threshold ?? "", s.paypal, s.egypt, s.closed ? "closed" : "", s.note].map(safe).join(",")).join("\n") + "\n"); } }, "Download CSV")));
-}
-async function ledger() {
+const sel = (opts, val, on, label) => h("select", { "aria-label": label, onchange: (ev) => on(ev.target.value) }, Object.entries(opts).map(([k, v]) => h("option", { value: k, selected: k === val }, v)));
+async function dash() {
   await load();
-  const sum = h("div", { class: "sum" }), list = h("ol", { class: "sites", "aria-label": "Sites" }), more = h("div", { class: "row", style: "justify-content:center" }), count = h("p", { class: "small muted" });
+  const holder = h("div", { class: "stack" }), list = h("ol", { class: "sites", "aria-label": "Sites" }), more = h("div", { class: "row", style: "justify-content:center" }), count = h("p", { class: "small muted" });
   const kinds = ["all", ...new Set(S.sites.map((s) => s.kind || "Other"))].sort((a, b) => (a === "all" ? -1 : b === "all" ? 1 : a.localeCompare(b)));
-  const draw = (full) => {
-    const t = totals();
-    sum.replaceChildren(...[["Total earned", usd(t.earned), "Balance plus withdrawn"], ["Withdrawn", usd(t.wd), "Paid out to you"], ["On sites now", usd(t.bal), "Not withdrawn yet"], ["Ready to cash out", num(t.ready), "Balance reached threshold"], ["Flagged", num(S.sites.filter(flagOf).length), "Dead or not a survey site"], ["Started", num(t.started) + " / " + num(S.sites.length), "Signed up or verified"]].map(([l, v, d]) => h("div", { class: "cell" }, h("div", { class: "lbl small" }, l), h("div", { class: "val" }, v), h("div", { class: "small muted" }, d))));
-    const rows = filtered(); if (full !== "keep") S.shown = Math.max(S.shown, 60);
-    list.replaceChildren(...(rows.length ? rows.slice(0, S.shown).map((s) => row(s, draw)) : [h("li", { class: "card empty" }, emptyIcon("search-x"), h("p", {}, "No sites match these filters."))]));
-    more.replaceChildren(...(rows.length > S.shown ? [h("button", { class: "btn", onclick: () => { S.shown += 80; draw("keep"); } }, `Show more (${rows.length - S.shown} left)`)] : []));
-    count.textContent = `${rows.length} shown of ${S.sites.length} sites. ${t.open} open, ${t.paypal} confirmed to pay by PayPal.`;
+  const draw = () => {
+    const rows = filtered();
+    list.replaceChildren(...(rows.length ? rows.slice(0, S.shown).map(row) : [h("li", { class: "card empty" }, emptyIcon("search-x"), h("p", {}, "No sites match these filters."))]));
+    more.replaceChildren(...(rows.length > S.shown ? [h("button", { class: "btn", onclick: () => { S.shown += 80; draw(); } }, `Show more (${rows.length - S.shown} left)`)] : []));
+    count.textContent = `${rows.length} shown of ${S.sites.length} sites.`;
   };
-  const q = h("input", { type: "search", placeholder: "Search sites or notes", "aria-label": "Search", value: S.q, oninput: (e) => { S.q = e.target.value; S.shown = 60; draw(); } });
-  const f = (opts, key, label) => sel(opts, S[key], (v) => { S[key] = v; S.shown = 60; draw(); }, label);
-  const kindOpts = Object.fromEntries(kinds.map((k) => [k, k === "all" ? "All types" : k]));
-  const email = h("input", { type: "email", value: S.email, placeholder: "payout@example.com", "aria-label": "Payout email", maxlength: 200, autocomplete: "email" });
+  const f = (opts, key, label) => sel(opts, S[key], (v) => { S[key] = v; S.shown = 50; draw(); }, label);
+  const t = totals();
+  const email = h("input", { id: "pe", type: "email", value: S.email, placeholder: "payout@example.com", "aria-label": "Payout email", maxlength: 200, autocomplete: "email" });
   const copy = async () => { if (!email.value.trim()) return toast("Save a payout email first.", true); try { await navigator.clipboard.writeText(email.value.trim()); toast("Payout email copied"); } catch { email.select(); toast("Press copy on your keyboard to copy it."); } };
+  const q = h("input", { type: "search", placeholder: "Search sites or notes", "aria-label": "Search", value: S.q, oninput: (e) => { S.q = e.target.value; S.shown = 50; draw(); } });
   shell(h("div", { class: "stack" },
-    h("div", { class: "head" }, h("h1", {}, "Payout ledger"), h("p", { class: "muted small" }, "Only numbers you enter are counted. Never store site passwords here.")),
-    sum,
+    h("div", { class: "head" }, h("h1", {}, "Survey results"), h("p", { class: "muted small" }, S.pushes ? `Last update from the survey agent: ${ago(S.last)} (${nf(S.pushes)} updates). Numbers come only from what the agent recorded.` : "The survey agent has not pushed any results yet. Everything shows zero until it does.")),
+    kpis(t), charts(t),
     h("form", { class: "card payout", onsubmit: (e) => { e.preventDefault(); guard(async () => { await api("/api/settings", { payout_email: email.value }); S.email = email.value.trim(); toast("Saved"); }); } },
-      h("div", { class: "grow" }, h("label", { class: "small muted", for: "pe" }, "Payout email, the one you give sites to get paid"), (email.id = "pe", email)),
+      h("div", { class: "grow" }, h("label", { class: "small muted", for: "pe" }, "Payout email, the one given to sites to get paid"), email),
       h("div", { class: "row" }, h("button", { class: "btn pri" }, "Save"), h("button", { type: "button", class: "btn", onclick: copy }, "Copy")),
       h("p", { class: "small muted", style: "flex-basis:100%;margin:0" }, "This is a note for copying. It does not change settings on any other site.")),
-    h("div", { class: "row filters" }, h("div", { class: "grow", style: "min-width:200px" }, q), f({ all: "All statuses", ...STATE }, "state", "Status"), f(kindOpts, "kind", "Type"), f({ all: "PayPal: any", yes: "PayPal: yes", no: "PayPal: no", unknown: "PayPal: unknown" }, "paypal", "PayPal"), f({ all: "Egypt: any", yes: "Egypt: yes", no: "Egypt: no", unknown: "Egypt: unknown" }, "egypt", "Egypt"), f({ all: "Flags: any", flagged: "Flagged only", clean: "Hide flagged" }, "flags", "Flags"), f({ name: "Sort: name", balance: "Sort: balance", trust: "Sort: Trustpilot" }, "sort", "Sort"),
-      h("label", { class: "chk small" }, h("input", { type: "checkbox", checked: S.closed, onchange: (e) => { S.closed = e.target.checked; S.shown = 60; draw(); } }), "Show closed"),
-      h("button", { class: "btn pri", onclick: () => addModal(draw) }, "+ Add site"), h("button", { class: "btn", onclick: () => toolsModal(draw) }, "Import / Export")),
-    count, list, more), "home");
+    h("h2", { style: "margin:6px 0 0" }, "All sites"),
+    h("div", { class: "row filters" }, h("div", { class: "grow", style: "min-width:200px" }, q), f({ all: "All statuses", ...STATE }, "state", "Status"), f(Object.fromEntries(kinds.map((k) => [k, k === "all" ? "All types" : k])), "kind", "Type"), f({ all: "Egypt: any", yes: "Egypt: yes", no: "Egypt: no", unknown: "Egypt: unknown" }, "egypt", "Egypt"), f({ all: "Flags: any", flagged: "Flagged only", clean: "Hide flagged" }, "flags", "Flags"), f({ earned: "Sort: earned", surveys: "Sort: surveys", balance: "Sort: balance", name: "Sort: name" }, "sort", "Sort"),
+      h("label", { class: "chk small" }, h("input", { type: "checkbox", checked: S.active, onchange: (e) => { S.active = e.target.checked; S.shown = 50; draw(); } }), "Signed up only"),
+      h("label", { class: "chk small" }, h("input", { type: "checkbox", checked: S.closed, onchange: (e) => { S.closed = e.target.checked; S.shown = 50; draw(); } }), "Show closed")),
+    count, list, more));
   draw();
 }
-async function plans() { const d = await api("/api/plans"); shell(h("div", { class: "stack" }, h("h1", {}, "Plans"), plansView(d.plans, S.user.plan), h("p", { class: "muted small" }, "Paid plans are not available yet. Everything on Free works today.")), "plans"); }
-function account() {
-  const name = h("input", { value: S.user.name, maxlength: 60 }), cur = h("input", { type: "password", autocomplete: "current-password" }), np = h("input", { type: "password", autocomplete: "new-password" });
-  shell(h("div", { class: "stack", style: "max-width:520px" }, h("h1", {}, "Account"), h("div", { class: "muted" }, S.user.email + " · plan " + S.user.plan),
-    h("form", { class: "card stack", onsubmit: (e) => { e.preventDefault(); guard(async () => { const r = await api("/api/auth/profile", { name: name.value }); S.user = r.user; toast("Saved"); }); } }, h("h2", {}, "Profile"), field("Name", name), h("button", { class: "btn pri" }, "Save")),
-    h("form", { class: "card stack", onsubmit: (e) => { e.preventDefault(); guard(async () => { await api("/api/auth/password", { current: cur.value, password: np.value }); cur.value = np.value = ""; toast("Password changed"); }); } }, h("h2", {}, "Password"), field("Current password", cur), field("New password", np, "At least 8 characters"), h("button", { class: "btn pri" }, "Change password")),
-    sessionsCard(), h("button", { class: "btn", onclick: () => guard(async () => { await api("/api/auth/logout", {}); S.user = null; S.sites = []; route(); }) }, "Log out")), "account");
-}
 async function route() {
-  if (location.pathname === "/by-mahmoud") { if (location.hash.length > 1) history.replaceState(null, "", "/" + location.hash); else return publicShell(byMahmoudView()); }
-  const p = location.hash.replace(/^#/, "") || "/";
-  if (!S.user) return landing();
-  try {
-    if (p === "/") return await ledger();
-    if (p === "/plans") return await plans();
-    if (p === "/account") return account();
-    if (p === "/admin") return shell(adminView("Payout Ledger", (a) => h("div", { class: "grid" }, [["Ledger rows", a.rows], ["Ledgers opened", a.ledgers], ["Sites started", a.started], ["Sites added by users", a.custom]].map(([l, n]) => h("div", { class: "card" }, h("div", { class: "stat" }, n), h("div", { class: "muted small" }, l))))), "admin");
-    location.hash = "#/";
-  } catch (e) {
-    if (e.status === 401) { S.user = null; return landing(); }
-    shell(h("div", { class: "card empty" }, h("h2", {}, "Couldn't load this page"), h("p", {}, e.message), h("a", { class: "btn", href: "#/" }, "Go home")), "home");
-  }
+  if (location.pathname === "/by-mahmoud") return shell(byMahmoudView());
+  if (!S.owner) return login();
+  try { await dash(); } catch (e) { if (e.status === 401) { S.owner = false; return login(); } shell(h("div", { class: "card empty" }, h("h2", {}, "Couldn't load this page"), h("p", {}, e.message))); }
 }
-addEventListener("hashchange", route);
-(async () => { try { S.user = (await api("/api/auth/me")).user; } catch { /* offline */ } route(); })();
+(async () => { try { S.owner = (await api("/api/me")).owner; } catch { S.owner = false; } route(); })();

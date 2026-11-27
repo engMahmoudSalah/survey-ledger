@@ -41,3 +41,18 @@ export const R = [
   [/^(.+) · plan (.+)$/, (m) => `${m[1]} · الخطة ${m[2]}`],
   [/^Your (\w+) plan holds (\d+) sites\. Pro is coming soon\.$/, (m) => `خطتك ${m[1]} تتسع لـ ${m[2]} موقع. الخطة الاحترافية قريبًا.`],
   ...(CR || [])];
+Object.assign(D, {
+  "Private results dashboard": "لوحة النتائج الخاصة", "Survey sign-ups, results and earnings recorded by the survey agent. Owner only.": "تسجيلات الاستبيانات والنتائج والأرباح التي سجّلها وكيل الاستبيانات. للمالك فقط.",
+  "Sign in": "تسجيل الدخول", "Owner key": "مفتاح المالك", "Open dashboard": "فتح اللوحة", "Log out": "تسجيل الخروج", "That key is not correct.": "المفتاح غير صحيح.", "Please sign in.": "يرجى تسجيل الدخول.",
+  "Survey results": "نتائج الاستبيانات", "The survey agent has not pushed any results yet. Everything shows zero until it does.": "لم يرسل وكيل الاستبيانات أي نتائج بعد. كل شيء يظهر صفرًا حتى يفعل.",
+  "Confirmed by the agent": "مؤكَّد من الوكيل", "Balance on sites": "الرصيد على المواقع", "Paid out": "مدفوع", "Sites with an account": "مواقع لها حساب", "Email confirmed": "البريد مؤكَّد", "Verified accounts": "حسابات موثّقة",
+  "Surveys attempted": "استبيانات حاولها", "Finished + screened out": "مكتمل + مستبعد", "Finished": "مكتمل", "Completed surveys": "استبيانات مكتملة", "Screened out": "مستبعد", "Disqualified": "تم استبعاده", "Completion rate": "نسبة الإكمال", "Finished of attempted": "المكتمل من المحاوَل", "No attempts yet": "لا محاولات بعد", "Signed up": "مسجّل", "Signed up only": "المسجّل فقط",
+  "Earnings over time": "الأرباح عبر الزمن", "Surveys over time": "الاستبيانات عبر الزمن", "Earned": "المكسوب", "No data pushed yet.": "لم تصل بيانات بعد.", "Progress funnel": "مسار التقدّم", "Egypt support": "الدعم في مصر", "Earnings by site": "الأرباح حسب الموقع", "Surveys attempted by site": "الاستبيانات حسب الموقع",
+  "No earnings recorded yet.": "لا أرباح مسجّلة بعد.", "No survey attempts recorded yet.": "لا محاولات استبيان مسجّلة بعد.", "Open sites": "مواقع مفتوحة", "Profile done": "الملف مكتمل", "Finished a survey": "أكمل استبيانًا", "Earned money": "حقّق مالًا",
+  "Egypt: yes": "مصر: نعم", "Egypt: no": "مصر: لا", "Egypt: unknown": "مصر: غير معروف", "Yes": "نعم", "No": "لا", "Unknown": "غير معروف", "All sites": "كل المواقع", "Sort: earned": "ترتيب: الأرباح", "Sort: surveys": "ترتيب: الاستبيانات",
+  "Payout email, the one given to sites to get paid": "بريد الدفع المُعطى للمواقع لاستلام الأرباح", "Payout": "الدفع", "Show more": "عرض المزيد" });
+R.push([/^(\d+) shown of (\d+) sites\.$/, (m) => `${m[1]} معروض من ${m[2]} موقع.`],
+  [/^Last update from the survey agent: (.+) \((\d+) updates\)\. Numbers come only from what the agent recorded\.$/, (m) => `آخر تحديث من الوكيل: ${m[1]} (${m[2]} تحديث). الأرقام من تسجيلات الوكيل فقط.`]);
+
+D["Not recommended"] = "غير موصى به";
+R.push([/^Not recommended: (.+)$/, (m) => "غير موصى به: " + m[1]]);
