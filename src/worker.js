@@ -39,7 +39,7 @@ export class Hub extends DurableObject {
   one(sql, ...a) { return this.q(sql, ...a)[0]; }
   run(sql, ...a) { this.sql.exec(sql, ...a); }
   cfg(k) { const r = this.one("SELECT v FROM cfg WHERE k=?", k); return r ? r.v : ""; }
-  setCfg(k, v) { this.run("INSERT INTO cfg(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v); }
+  setCfg(k, v) { this._dash = null; this.run("INSERT INTO cfg(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v); }
   limit(key, max, windowMs) {
     const w = Math.floor(now() / windowMs), r = this.one("SELECT win,n FROM rl WHERE k=?", key);
     if (!r || r.win !== w) { this.run("INSERT OR REPLACE INTO rl(k,win,n) VALUES(?,?,1)", key, w); return; }
@@ -114,32 +114,47 @@ export class Hub extends DurableObject {
     const list = Array.isArray(b.sites) ? b.sites : null; if (!list) bad("Send {sites:[...]}.");
     if (list.length > 600) bad("Too many sites in one push (max 600).");
     if (b.payout_email !== undefined) { const e = clean(b.payout_email, 200); if (e && !isEmail(e)) bad("payout_email is not a valid email."); this.setCfg("payout_email", e); }
-    // Replace-all: reset every site's agent fields, then apply the snapshot.
-    this.run("UPDATE s2 SET signed_up=0,confirmed=0,profile=0,finished=0,screened=0,earned=0,balance=0,withdrawn=0,threshold=NULL,payout='',egypt='unknown',note='',url='',updated=NULL");
-    let matched = 0, created = 0; const t = now();
+    // Replace-all semantics, but read the table once and write only rows that change (keeps DO row reads/writes low).
+    const rows = this.q("SELECT id,name,url,signed_up,confirmed,profile,finished,screened,earned,balance,withdrawn,threshold,payout,egypt,note,closed FROM s2");
+    const byName = new Map(), byUrl = new Map(), byId = new Map(); const usedIds = new Set();
+    for (const r of rows) { byId.set(r.id, r); usedIds.add(r.id); const n = norm(r.name); if (!byName.has(n)) byName.set(n, r); if (r.url) { const u = norm(r.url); if (!byUrl.has(u)) byUrl.set(u, r); } }
+    let matched = 0, created = 0; const t = now(); const seen = new Set(); let writes = 0;
     for (const x of list) {
       const name = clean(x && (x.site || x.name), 80); if (name.length < 2) continue;
-      let s = this.findSite(name, x.url);
-      if (!s) { let id = slug(name), k = 2; while (this.one("SELECT 1 x FROM s2 WHERE id=?", id)) id = slug(name) + "-" + k++; this.insertSite(id, name, { source: "added by agent", added: 1 }); s = { id }; created++; } else matched++;
+      const u = norm(x.url);
+      let s = byName.get(norm(name)) || (u && byUrl.get(u));
+      if (!s) { let id = slug(name), k = 2; while (usedIds.has(id)) id = slug(name) + "-" + k++; usedIds.add(id); this.insertSite(id, name, { source: "added by agent", added: 1 }); s = { id, name, url: "", signed_up: 0, confirmed: 0, profile: 0, finished: 0, screened: 0, earned: 0, balance: 0, withdrawn: 0, threshold: null, payout: "", egypt: "unknown", note: "", closed: 0 }; byName.set(norm(name), s); byId.set(id, s); created++; } else matched++;
+      seen.add(s.id);
       const egypt = ["yes", "no", "unknown"].includes(String(x.egypt)) ? String(x.egypt) : "unknown";
       const confirmed = bool(x.email_confirmed);
-      this.run("UPDATE s2 SET signed_up=?,confirmed=?,profile=?,finished=?,screened=?,earned=?,balance=?,withdrawn=?,threshold=?,payout=?,egypt=?,note=?,url=?,closed=CASE WHEN ? THEN 1 ELSE closed END,updated=? WHERE id=?",
-        bool(x.signed_up) || confirmed ? 1 : 0, confirmed, bool(x.profile_done), int(x.surveys_finished, "surveys_finished"), int(x.screen_outs, "screen_outs"), num(x.earned_usd, "earned_usd"), num(x.balance_usd, "balance_usd"), num(x.withdrawn_usd, "withdrawn_usd"),
-        x.min_cashout_usd === null || x.min_cashout_usd === undefined || x.min_cashout_usd === "" ? null : num(x.min_cashout_usd, "min_cashout_usd"), clean(x.payout, 60), egypt, clean(x.note, 400), cleanUrl(x.url), bool(x.closed), t, s.id);
+      const v = { signed_up: bool(x.signed_up) || confirmed ? 1 : 0, confirmed, profile: bool(x.profile_done), finished: int(x.surveys_finished, "surveys_finished"), screened: int(x.screen_outs, "screen_outs"), earned: num(x.earned_usd, "earned_usd"), balance: num(x.balance_usd, "balance_usd"), withdrawn: num(x.withdrawn_usd, "withdrawn_usd"),
+        threshold: x.min_cashout_usd === null || x.min_cashout_usd === undefined || x.min_cashout_usd === "" ? null : num(x.min_cashout_usd, "min_cashout_usd"), payout: clean(x.payout, 60), egypt, note: clean(x.note, 400), url: cleanUrl(x.url) };
+      const closed = bool(x.closed) ? 1 : s.closed || 0;
+      const same = Object.keys(v).every((k) => (s[k] ?? null) === v[k]) && (s.closed || 0) === closed;
+      if (same) continue;
+      this.run("UPDATE s2 SET signed_up=?,confirmed=?,profile=?,finished=?,screened=?,earned=?,balance=?,withdrawn=?,threshold=?,payout=?,egypt=?,note=?,url=?,closed=?,updated=? WHERE id=?", v.signed_up, v.confirmed, v.profile, v.finished, v.screened, v.earned, v.balance, v.withdrawn, v.threshold, v.payout, v.egypt, v.note, v.url, closed, t, s.id); writes++;
+    }
+    // Sites the agent did not send are reset to defaults (replace-all), only if they are not already default.
+    for (const r of rows) {
+      if (seen.has(r.id)) continue;
+      if (r.signed_up || r.confirmed || r.profile || r.finished || r.screened || r.earned || r.balance || r.withdrawn || r.threshold !== null || r.payout || r.egypt !== "unknown" || r.note || r.url) {
+        this.run("UPDATE s2 SET signed_up=0,confirmed=0,profile=0,finished=0,screened=0,earned=0,balance=0,withdrawn=0,threshold=NULL,payout='',egypt='unknown',note='',url='',updated=NULL WHERE id=?", r.id); writes++;
+      }
     }
     const a = this.one("SELECT COALESCE(SUM(signed_up),0) su, COALESCE(SUM(confirmed),0) cf, COALESCE(SUM(finished),0) f, COALESCE(SUM(screened),0) sc, COALESCE(SUM(earned),0) e, COALESCE(SUM(balance),0) b, COALESCE(SUM(withdrawn),0) w FROM s2");
     const ts = Math.max(t, (this.one("SELECT COALESCE(MAX(ts),0) m FROM snaps").m || 0) + 1);
     this.run("INSERT INTO snaps(ts,signed_up,confirmed,finished,screened,earned,balance,withdrawn) VALUES(?,?,?,?,?,?,?,?)", ts, a.su, a.cf, a.f, a.sc, a.e, a.b, a.w);
-    this.run("DELETE FROM snaps WHERE ts < (SELECT ts FROM snaps ORDER BY ts DESC LIMIT 1 OFFSET 1500)");
+    if ((Number(this.cfg("pushes")) || 0) % 50 === 0) this.run("DELETE FROM snaps WHERE ts < (SELECT ts FROM snaps ORDER BY ts DESC LIMIT 1 OFFSET 1500)");
     this.setCfg("last_push", String(t)); this.setCfg("pushes", String((Number(this.cfg("pushes")) || 0) + 1));
     return { ok: true, matched, created, totals: { signed_up: a.su, confirmed: a.cf, finished: a.f, screened: a.sc, earned: a.e, balance: a.b, withdrawn: a.w } };
   }
   dashboard() {
-    return {
+    if (this._dash) return this._dash;
+    return (this._dash = {
       sites: this.q("SELECT id,name,kind,src_status,trust,mincash,egypt_src,caution,source,url,signed_up,confirmed,profile,finished,screened,earned,balance,withdrawn,threshold,payout,egypt,closed,note,added,updated FROM s2 ORDER BY closed, name COLLATE NOCASE"),
       snaps: this.q("SELECT * FROM snaps ORDER BY ts DESC LIMIT 200").reverse(),
       payout_email: this.cfg("payout_email"), last_push: Number(this.cfg("last_push")) || 0, pushes: Number(this.cfg("pushes")) || 0,
-    };
+    });
   }
 }
 export default {
